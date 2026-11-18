@@ -16,9 +16,15 @@ echo [1/4] Python found:
 python --version
 
 echo [2/4] Installing dependencies...
-python -m pip install netifaces pysnmp pyinstaller --quiet 2>nul
+:: netifaces may lack wheels for the current Python version — treat as optional
+python -m pip install pysnmp paramiko pyinstaller --quiet
 if %errorlevel% neq 0 (
-    echo [WARN] Some packages may not have installed. Continuing...
+    echo [WARN] Core package install failed. Retrying without --quiet...
+    python -m pip install pysnmp paramiko pyinstaller
+)
+python -m pip install netifaces --quiet 2>nul
+if %errorlevel% neq 0 (
+    echo [INFO] netifaces not installed - OK, Win32 API fallback will be used.
 )
 
 echo [3/4] Auto-incrementing build...

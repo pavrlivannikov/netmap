@@ -1,6 +1,13 @@
 # NetMap dependencies
-# netifaces — optional, Win32 API fallback used on Windows instead
+# netifaces — optional, Win32 API fallback used on Windows instead.
+#   On Windows without prebuilt wheels use: pip install --only-binary=:all: netifaces
+#   or skip it entirely (fallbacks: Win32 API / netsh / ipconfig).
 pysnmp>=5.0.0
 paramiko>=3.0.0
 fastapi>=0.100.0
 uvicorn>=0.20.0
+
+# --- Optional GUI (PyQt6 advanced interface, pyqt6/main_window.py) ---
+# PyQt6>=6.5.0
+# PyQt6-Frameless-Window>=0.4.0   # frameless window style
+# QtAwesome>=1.3.0                # icon font

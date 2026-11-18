@@ -39,7 +39,22 @@ pip install pyqt6
 python pyqt6/main_window.py
 ```
 
-**Зависимости:** `netifaces`, `pysnmp`, `paramiko`, `fastapi`, `uvicorn`
+**Зависимости:** `pysnmp`, `paramiko`, `fastapi`, `uvicorn` (`netifaces` — опционально, на Windows есть Win32 fallback)
+
+### Установка на Windows
+
+```powershell
+# Один скрипт: Python 3.10+ → venv в %APPDATA%\netmap → зависимости → Task Scheduler
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install-windows.ps1 -RegisterTask
+
+# Запуск GUI (двойной клик или из консоли)
+.\deploy\run-gui.bat
+
+# Портативный .exe (по желанию)
+cd python && .\build_exe.bat    # → python\dist\netmap-vX.Y.Z.exe
+```
+
+Конфиг и настройки хранятся в `%APPDATA%\netmap\`; подробности — [deploy/README.md](deploy/README.md).
 
 ---
 
@@ -90,7 +105,7 @@ python pyqt6/main_window.py
 | `netmap_monitor.py` | Diff-движок, сравнение снапшотов |
 | `netmap_db.py` | SQLite: история сканов, статистика, миграция из JSON |
 | `netmap_alerts.py` | Алерты: Telegram, Console, Webhook + MAC-spoofing |
-| `netmap_config.py` | Конфигурация (~/.netmap_config.json) |
+| `netmap_config.py` | Конфигурация (%APPDATA%\netmap на Windows, ~/.netmap_config.json на Linux) |
 | `netmap_gui.py` | Tkinter GUI (быстрый) |
 | `netmap_web.py` | FastAPI + Web UI |
 

@@ -28,7 +28,11 @@ $ProjectDir = Split-Path -Parent $ScriptDir
 $PythonDir  = Join-Path $ProjectDir "python"
 
 if (-not $DataDir) {
-    $DataDir = Join-Path $ProjectDir "data"
+    if ($env:NETMAP_DATA_DIR) {
+        $DataDir = $env:NETMAP_DATA_DIR
+    } else {
+        $DataDir = Join-Path $ProjectDir "data"
+    }
 }
 if (-not (Test-Path $DataDir)) {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
