@@ -3,6 +3,8 @@ NetMap Discovery — network interface discovery, ARP scan, ping sweep, Win32 AP
 """
 import subprocess
 import json
+import os as _os
+import time
 import threading
 import concurrent.futures
 
@@ -501,31 +503,150 @@ def arp_scan_subnet(subnet: str, callbacks=None) -> list:
 
 # ── ICMP Ping ────────────────────────────────────────────────────
 
+def _ping_tcp(ip: str, timeout: float) -> tuple:
+    """TCP fallback для environments без ICMP (containers/без CAP_NET_RAW).
+
+    Пробует частые порты; успешное соединение => хост жив (latency ~ 0).
+    Возвращает (alive, latency_ms) или (None, None) если неясно.
+    """
+    ports = [22, 80, 443, 53, 8080]
+    for port in ports:
+        sock = None
+        try:
+            import socket as _sock
+            t0 = time.perf_counter()
+            sock = _sock.create_connection((ip, port), timeout=timeout)
+            latency = (time.perf_counter() - t0) * 1000.0
+            return (True, round(latency, 2))
+        except (OSError, OverflowError, ValueError):
+            continue
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    # Ни один порт не открыт — не значит что хост мёртв (ICMP мог быть недоступен)
+    return (None, None)
+
+
+def _icmp_socket_ping(ip: str, timeout: float) -> tuple:
+    """ICMP echo через raw-сокет (требует root/CAP_NET_RAW).
+
+    Возвращает (alive, latency_ms) либо (False, None) при ошибке/таймауте.
+    Используется как fallback когда бинарник `ping` недоступен.
+    """
+    import socket as _sock
+    import struct as _struct
+    ICMP_ECHO_REQUEST = 8
+    ICMP_ECHO_REPLY = 0
+    ping_id = _os.getpid() & 0xFFFF
+    try:
+        sock = _sock.socket(_sock.AF_INET, _sock.SOCK_RAW, _sock.IPPROTO_ICMP)
+    except OSError:
+        return (False, None)
+    try:
+        sock.settimeout(timeout)
+        payload = b"NetMapPing" * 2
+        header = _struct.pack("!BBHHH", ICMP_ECHO_REQUEST, 0, 0, ping_id, 1)
+        chk = _checksum(header + payload)
+        header = _struct.pack("!BBHHH", ICMP_ECHO_REQUEST, 0, chk, ping_id, 1)
+        packet = header + payload
+        t0 = time.perf_counter()
+        deadline = t0 + timeout
+        while True:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                return (False, None)
+            sock.settimeout(remaining)
+            try:
+                data, addr = sock.recvfrom(1024)
+            except (_sock.timeout, TimeoutError):
+                return (False, None)
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            # Пропускаем слишком короткие пакеты и не наши ответы
+            if len(data) < 28:
+                continue
+            icmp_type = data[20]
+            if icmp_type != ICMP_ECHO_REPLY:
+                # Могли прийти чужие пакеты или наш же outgoing — пропускаем
+                continue
+            reply_id = _struct.unpack("!H", data[24:26])[0]
+            if reply_id != ping_id:
+                continue
+            return (True, round(elapsed, 2))
+    except OSError:
+        return (False, None)
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _checksum(data: bytes) -> int:
+    """Internet checksum (RFC 1071)."""
+    if len(data) % 2:
+        data += b"\x00"
+    s = 0
+    for i in range(0, len(data), 2):
+        w = (data[i] << 8) + data[i + 1]
+        s += w
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return ~s & 0xFFFF
+
+
 def ping_host(ip: str, timeout: float = 1.0) -> tuple:
-    """Системный ping. Возвращает (alive, latency_ms)."""
+    """Системный ping. Возвращает (alive, latency_ms).
+
+    Порядок попыток:
+      1. Бинарник `ping` (Windows/Linux/macOS).
+      2. Если его нет — raw-ICMP сокет (работает от root / с CAP_NET_RAW).
+      3. Если и он недоступен — TCP fallback на частые порты.
+    """
     try:
         if _is_windows():
-            out = _run(["ping", "-n", "1", "-w", str(int(timeout*1000)), ip],
-                       capture_output=True, text=True, timeout=timeout + 1)
+            cmd = ["ping", "-n", "1", "-w", str(int(timeout*1000)), ip]
         else:
-            out = _run(["ping", "-c", "1", "-W", str(int(timeout)), ip],
-                       capture_output=True, text=True, timeout=timeout + 1)
-        alive = out.returncode == 0
-        latency = None
-        for line in out.stdout.splitlines():
-            if "time=" in line:
-                try:
-                    latency = float(line.split("time=")[1].split("ms")[0].strip())
-                except (ValueError, IndexError):
-                    pass
-            elif "time<" in line:
-                try:
-                    latency = float(line.split("time<")[1].split("ms")[0].strip())
-                except (ValueError, IndexError):
-                    pass
-        return (alive, latency)
+            cmd = ["ping", "-c", "1", "-W", str(max(1, int(timeout))), ip]
+        out = _run(cmd, capture_output=True, text=True, timeout=timeout + 1)
+    except (FileNotFoundError, PermissionError):
+        # Бинарник ping отсутствует или недоступен — пробуем raw-ICMP сокет
+        alive, latency = _icmp_socket_ping(ip, timeout)
+        if alive:
+            return (alive, latency)
+        tcp_alive, tcp_latency = _ping_tcp(ip, timeout)
+        if tcp_alive is not None:
+            return (tcp_alive, tcp_latency)
+        return (False, None)
     except Exception:
         return (False, None)
+
+    alive = out.returncode == 0
+    latency = None
+    stdout = out.stdout or ""
+    for line in stdout.splitlines():
+        if "time=" in line:
+            try:
+                latency = float(line.split("time=")[1].split("ms")[0].strip())
+            except (ValueError, IndexError):
+                pass
+        elif "time<" in line:
+            try:
+                latency = float(line.split("time<")[1].split("ms")[0].strip())
+            except (ValueError, IndexError):
+                pass
+
+    # Если ping вернул ошибку из-за отсутствия привилегий на raw-сокет,
+    # пробуем TCP fallback (характерно для Docker без --privileged).
+    if not alive and ("Operation not permitted" in stdout or
+                      "permission denied" in stdout.lower()):
+        tcp_alive, tcp_latency = _ping_tcp(ip, timeout)
+        if tcp_alive is not None:
+            return (tcp_alive, tcp_latency)
+
+    return (alive, latency)
 
 
 def ping_sweep(ips: list, callbacks=None, workers: int = 5) -> list:
