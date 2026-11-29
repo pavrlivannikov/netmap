@@ -530,12 +530,75 @@ def _ping_tcp(ip: str, timeout: float) -> tuple:
     return (None, None)
 
 
+def _icmp_dgram_ping(ip: str, timeout: float) -> tuple:
+    """ICMP echo через SOCK_DGRAM/IPPROTO_ICMP (non-privileged ping, Linux).
+
+    Работает без root/CAP_NET_RAW, если ядро разрешает ping сокетам.
+    Ядро само подставляет id и checksum; пакет приходит БЕЗ IP-заголовка.
+    Возвращает (alive, latency_ms) либо (False, None).
+    """
+    import socket as _sock
+    import struct as _struct
+    ICMP_ECHO_REQUEST = 8
+    ping_id = _os.getpid() & 0xFFFF
+    sock = None
+    try:
+        sock = _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM, _sock.IPPROTO_ICMP)
+    except OSError:
+        return (False, None)
+    try:
+        payload = b"NetMapPing" * 2
+        header = _struct.pack("!BBHHH", ICMP_ECHO_REQUEST, 0, 0, ping_id, 1)
+        packet = header + payload
+        sock.settimeout(timeout)
+        t0 = time.perf_counter()
+        try:
+            sock.sendto(packet, (ip, 0))
+        except OSError:
+            return (False, None)
+        deadline = t0 + timeout
+        while True:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                return (False, None)
+            sock.settimeout(remaining)
+            try:
+                data, addr = sock.recvfrom(1024)
+            except (_sock.timeout, TimeoutError):
+                return (False, None)
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            # DGRAM-ответ начинается сразу с ICMP-заголовка
+            if len(data) < 8:
+                continue
+            icmp_type = data[0]
+            if icmp_type != ICMP_ECHO_REQUEST:
+                continue
+            reply_id = _struct.unpack("!H", data[4:6])[0]
+            if reply_id != ping_id:
+                continue
+            return (True, round(elapsed, 2))
+    except OSError:
+        return (False, None)
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
 def _icmp_socket_ping(ip: str, timeout: float) -> tuple:
-    """ICMP echo через raw-сокет (требует root/CAP_NET_RAW).
+    """ICMP echo: сначала non-privileged DGRAM-сокет, затем raw-сокет.
 
     Возвращает (alive, latency_ms) либо (False, None) при ошибке/таймауте.
     Используется как fallback когда бинарник `ping` недоступен.
     """
+    # 1) Non-privileged DGRAM ICMP (Linux, без CAP_NET_RAW)
+    alive, latency = _icmp_dgram_ping(ip, timeout)
+    if alive:
+        return (alive, latency)
+
+    # 2) Raw-сокет (root / CAP_NET_RAW)
     import socket as _sock
     import struct as _struct
     ICMP_ECHO_REQUEST = 8
@@ -546,13 +609,17 @@ def _icmp_socket_ping(ip: str, timeout: float) -> tuple:
     except OSError:
         return (False, None)
     try:
-        sock.settimeout(timeout)
         payload = b"NetMapPing" * 2
         header = _struct.pack("!BBHHH", ICMP_ECHO_REQUEST, 0, 0, ping_id, 1)
         chk = _checksum(header + payload)
         header = _struct.pack("!BBHHH", ICMP_ECHO_REQUEST, 0, chk, ping_id, 1)
         packet = header + payload
+        sock.settimeout(timeout)
         t0 = time.perf_counter()
+        try:
+            sock.sendto(packet, (ip, 0))
+        except OSError:
+            return (False, None)
         deadline = t0 + timeout
         while True:
             remaining = deadline - time.perf_counter()
@@ -569,7 +636,7 @@ def _icmp_socket_ping(ip: str, timeout: float) -> tuple:
                 continue
             icmp_type = data[20]
             if icmp_type != ICMP_ECHO_REPLY:
-                # Могли прийти чужие пакеты или наш же outgoing — пропускаем
+                # Наш же outgoing эхо-запрос тоже виден raw-сокету — пропускаем
                 continue
             reply_id = _struct.unpack("!H", data[24:26])[0]
             if reply_id != ping_id:

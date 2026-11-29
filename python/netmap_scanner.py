@@ -253,6 +253,38 @@ def scan_topology(subnet: str, callbacks=None, community: str = "public") -> Sca
         if d.id not in linked_ids and d.ip != gw:
             edges.append(Edge(source=d.id, target=gw, edge_type="direct"))
 
+    # ── BFS-расширение: опрос LLDP-соседей, отсутствующих в ARP ──
+    try:
+        from netmap_topology import build_topology, resolve_neighbor_names
+        known_ips = [d.ip for d in devices]
+        gw = _get_gateway(subnet)
+        roots = ([gw] if gw and gw not in known_ips else []) + known_ips[:10]
+        if roots:
+            topo = build_topology(roots, community=community, timeout=0.5,
+                                  max_depth=2, max_nodes=max(len(devices) + 10, 12))
+            # Разрешаем имена соседей через известные hostname/IP
+            name_map = {}
+            for d in devices:
+                if d.hostname:
+                    name_map[d.hostname.lower()] = d.ip
+            resolve_neighbor_names(topo, name_map)
+            linked = {(e.source, e.target) for e in edges}
+            for te in topo.edges:
+                if te.target in topo.nodes and (te.source, te.target) not in linked:
+                    edges.append(Edge(source=te.source, target=te.target,
+                                      edge_type=f"LLDP BFS port {te.local_port}"))
+                    linked.add((te.source, te.target))
+            # Новые узлы с SNMP добавляем в список устройств
+            known_set = set(known_ips)
+            for ip, node in topo.nodes.items():
+                if node.snmp and ip not in known_set:
+                    devices.append(Device(ip=ip, hostname=node.name,
+                                          device_type="network-device",
+                                          status="online"))
+                    known_set.add(ip)
+    except Exception:
+        pass  # BFS — best-effort расширение основной ARP+SNMP топологии
+
     if callbacks:
         callbacks.on_progress(
             f"Topology: {len(devices)} devices, {len(edges)} edges", 100)
