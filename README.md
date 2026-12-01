@@ -29,7 +29,8 @@ python netmap_web.py --port 8080
 # → Открыть http://localhost:8080
 
 # CLI: быстрый скан
-python netmap_scanner.py --quick
+python netmap.py scan 192.168.1.0/24 --mode quick
+python netmap.py topology 192.168.1.0/24 -o topo.dot
 
 # GUI — быстрый (tkinter, без зависимостей)
 python netmap_gui.py
@@ -60,14 +61,13 @@ cd python && .\build_exe.bat    # → python\dist\netmap-vX.Y.Z.exe
 
 ## Четыре способа использования
 
-### 1. CLI (`netmap_scanner.py`)
+### 1. CLI (`netmap.py`)
 ```
---quick         ARP-скан (< 5 сек)
---discover      ARP + ping sweep + TCP-порты (1-3 мин)
---deep          Всё + nmap OS detection (5-15 мин)
---topology      SNMP LLDP + FDB (1-5 мин)
---monitor       Авто-повтор с diff и алертами
---output FILE   Сохранить в JSON
+netmap.py scan SUBNET --mode quick|discover|deep
+netmap.py topology SUBNET [--community public]
+-o FILE             Экспорт: json / csv / md / dot
+-f FORMAT           Формат экспорта (или по расширению файла)
+--monitor           Авто-повтор с diff и алертами (netmap_monitor.py)
 ```
 
 ### 2. Быстрый GUI — tkinter (`netmap_gui.py`)
@@ -102,6 +102,8 @@ cd python && .\build_exe.bat    # → python\dist\netmap-vX.Y.Z.exe
 | `netmap_snmp.py` | SNMP v2c: sysName, sysDescr, LLDP, FDB |
 | `netmap_ssh.py` | SSH FDB: Cisco, TP-Link, MikroTik |
 | `netmap_scanner.py` | Фасад: quick, discover, deep, topology, monitor |
+| `netmap_topology.py` | BFS-обход LLDP/FDB-соседей (v0.3) |
+| `netmap.py` | CLI-точка входа: scan / topology + экспорт |
 | `netmap_monitor.py` | Diff-движок, сравнение снапшотов |
 | `netmap_db.py` | SQLite: история сканов, статистика, миграция из JSON |
 | `netmap_alerts.py` | Алерты: Telegram, Console, Webhook + MAC-spoofing |
@@ -154,7 +156,7 @@ diff = monitor_diff(previous_scan, current_scan)
 ## Планы
 
 - [ ] **Cable Health** — диагностика кабелей (TDR, SFP DOM, CRC-ошибки)
-- [ ] **LLDP-топология** — автоматическое построение графа связей
+- [x] **LLDP-топология** — автоматическое построение графа связей (netmap_topology.py, BFS v0.3)
 - [ ] **SNMP v3** — аутентификация и шифрование
 - [ ] **nmap-интеграция** — OS detection через nmap
 - [ ] **Wi-Fi survey** — беспроводные сети
