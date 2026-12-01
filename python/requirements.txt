@@ -2,7 +2,7 @@
 # netifaces — optional, Win32 API fallback used on Windows instead.
 #   On Windows without prebuilt wheels use: pip install --only-binary=:all: netifaces
 #   or skip it entirely (fallbacks: Win32 API / netsh / ipconfig).
-pysnmp>=5.0.0
+pysnmp>=6.1.0
 paramiko>=3.0.0
 fastapi>=0.100.0
 uvicorn>=0.20.0
