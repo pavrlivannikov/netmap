@@ -29,7 +29,8 @@ python netmap_web.py --port 8080
 # → Открыть http://localhost:8080
 
 # CLI: быстрый скан
-python netmap_scanner.py --quick
+python netmap.py scan 192.168.1.0/24 --mode quick
+python netmap.py topology 192.168.1.0/24 -o topo.dot
 
 # GUI — быстрый (tkinter, без зависимостей)
 python netmap_gui.py
@@ -39,20 +40,34 @@ pip install pyqt6
 python pyqt6/main_window.py
 ```
 
-**Зависимости:** `netifaces`, `pysnmp`, `paramiko`, `fastapi`, `uvicorn`
+**Зависимости:** `pysnmp`, `paramiko`, `fastapi`, `uvicorn` (`netifaces` — опционально, на Windows есть Win32 fallback)
+
+### Установка на Windows
+
+```powershell
+# Один скрипт: Python 3.10+ → venv в %APPDATA%\netmap → зависимости → Task Scheduler
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install-windows.ps1 -RegisterTask
+
+# Запуск GUI (двойной клик или из консоли)
+.\deploy\run-gui.bat
+
+# Портативный .exe (по желанию)
+cd python && .\build_exe.bat    # → python\dist\netmap-vX.Y.Z.exe
+```
+
+Конфиг и настройки хранятся в `%APPDATA%\netmap\`; подробности — [deploy/README.md](deploy/README.md).
 
 ---
 
 ## Четыре способа использования
 
-### 1. CLI (`netmap_scanner.py`)
+### 1. CLI (`netmap.py`)
 ```
---quick         ARP-скан (< 5 сек)
---discover      ARP + ping sweep + TCP-порты (1-3 мин)
---deep          Всё + nmap OS detection (5-15 мин)
---topology      SNMP LLDP + FDB (1-5 мин)
---monitor       Авто-повтор с diff и алертами
---output FILE   Сохранить в JSON
+netmap.py scan SUBNET --mode quick|discover|deep
+netmap.py topology SUBNET [--community public]
+-o FILE             Экспорт: json / csv / md / dot
+-f FORMAT           Формат экспорта (или по расширению файла)
+--monitor           Авто-повтор с diff и алертами (netmap_monitor.py)
 ```
 
 ### 2. Быстрый GUI — tkinter (`netmap_gui.py`)
@@ -87,10 +102,12 @@ python pyqt6/main_window.py
 | `netmap_snmp.py` | SNMP v2c: sysName, sysDescr, LLDP, FDB |
 | `netmap_ssh.py` | SSH FDB: Cisco, TP-Link, MikroTik |
 | `netmap_scanner.py` | Фасад: quick, discover, deep, topology, monitor |
+| `netmap_topology.py` | BFS-обход LLDP/FDB-соседей (v0.3) |
+| `netmap.py` | CLI-точка входа: scan / topology + экспорт |
 | `netmap_monitor.py` | Diff-движок, сравнение снапшотов |
 | `netmap_db.py` | SQLite: история сканов, статистика, миграция из JSON |
 | `netmap_alerts.py` | Алерты: Telegram, Console, Webhook + MAC-spoofing |
-| `netmap_config.py` | Конфигурация (~/.netmap_config.json) |
+| `netmap_config.py` | Конфигурация (%APPDATA%\netmap на Windows, ~/.netmap_config.json на Linux) |
 | `netmap_gui.py` | Tkinter GUI (быстрый) |
 | `netmap_web.py` | FastAPI + Web UI |
 
@@ -139,7 +156,7 @@ diff = monitor_diff(previous_scan, current_scan)
 ## Планы
 
 - [ ] **Cable Health** — диагностика кабелей (TDR, SFP DOM, CRC-ошибки)
-- [ ] **LLDP-топология** — автоматическое построение графа связей
+- [x] **LLDP-топология** — автоматическое построение графа связей (netmap_topology.py, BFS v0.3)
 - [ ] **SNMP v3** — аутентификация и шифрование
 - [ ] **nmap-интеграция** — OS detection через nmap
 - [ ] **Wi-Fi survey** — беспроводные сети

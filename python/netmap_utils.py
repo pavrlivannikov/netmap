@@ -56,6 +56,60 @@ def _check_output(cmd, **kwargs):
     return subprocess.check_output(cmd, **kwargs)
 
 
+# ── Windows paths (APPDATA / long paths) ─────────────────────────
+
+def get_app_dir(subdir: str = "") -> str:
+    """Platform-specific application data directory.
+
+    Windows : %APPDATA%\\netmap[\\subdir]   (creates on demand)
+    macOS   : ~/Library/Application Support/netmap
+    Linux   : $XDG_DATA_HOME/netmap or ~/.local/share/netmap
+
+    Falls back to the project directory if the user dir is not writable.
+    """
+    import os
+    if _is_windows():
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        base = os.path.join(base, "netmap")
+    elif _sys.platform == "darwin":
+        base = os.path.join(os.path.expanduser("~"),
+                            "Library", "Application Support", "netmap")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or \
+            os.path.join(os.path.expanduser("~"), ".local", "share")
+        base = os.path.join(base, "netmap")
+    path = os.path.join(base, subdir) if subdir else base
+    try:
+        os.makedirs(path, exist_ok=True)
+        return path
+    except OSError:
+        # read-only home / unusual env — fall back to project dir
+        fallback = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "data", subdir) if subdir else \
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+
+def win_long_path(path: str) -> str:
+    r"""Преобразовать путь в extended-length form (\\?\) на Windows.
+
+    Снимает лимит MAX_PATH (260 символов) для путей глубже 250 символов.
+    На других платформах возвращает путь без изменений.
+    """
+    import os
+    if not _is_windows():
+        return path
+    path = os.path.normpath(os.path.abspath(path))
+    if path.startswith("\\\\?\\"):
+        return path
+    if len(path) < 250 and not any(len(part) > 100 for part in path.split(os.sep)):
+        return path  # короткий путь — префикс не нужен
+    if path.startswith("\\\\"):           # UNC: \\server\share → \\?\UNC\server\share
+        return "\\\\?\\UNC\\" + path[2:]
+    return "\\\\?\\" + path
+
+
 # ── Validation ───────────────────────────────────────────────────
 
 def _is_valid_ip(s: str) -> bool:

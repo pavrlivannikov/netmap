@@ -28,7 +28,12 @@ class NetMapApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.version = self._load_version()
-        self._settings_dir = os.path.dirname(os.path.abspath(__file__))
+        # Settings in platform app dir (%APPDATA%\netmap on Windows)
+        try:
+            from netmap_utils import get_app_dir
+            self._settings_dir = get_app_dir()
+        except Exception:
+            self._settings_dir = os.path.dirname(os.path.abspath(__file__))
         self._settings_file = os.path.join(self._settings_dir, "netmap_settings.json")
         self._settings = self._load_settings()
         self._monitoring = False
