@@ -47,10 +47,15 @@ class SnmpClient:
 
     @property
     def _snmp_engine(self):
-        """Lazy singleton SnmpEngine — один на инстанс."""
+        """Lazy singleton — pysnmp >= 6.1 (v1arch): SnmpDispatcher вместо SnmpEngine."""
         if self._engine is None:
-            from pysnmp.hlapi import SnmpEngine
-            self._engine = SnmpEngine()
+            try:
+                from pysnmp.hlapi.v1arch import SnmpDispatcher
+                self._engine = SnmpDispatcher()
+            except ImportError:
+                # pysnmp 4.x / lextudio legacy
+                from pysnmp.hlapi import SnmpEngine
+                self._engine = SnmpEngine()
         return self._engine
 
     def _timeout_cs(self) -> int:
@@ -59,17 +64,21 @@ class SnmpClient:
         return cs if cs > 0 else 100  # fallback: минимум 1 секунда
 
     def _transport(self, host: str):
-        """UdpTransportTarget с правильным timeout."""
-        from pysnmp.hlapi import UdpTransportTarget
+        """UdpTransportTarget с правильным timeout (всегда v1arch API)."""
+        from pysnmp.hlapi.v1arch import UdpTransportTarget
         return UdpTransportTarget((host, 161), timeout=self._timeout_cs(), retries=0)
 
     def _community(self):
-        from pysnmp.hlapi import CommunityData
+        from pysnmp.hlapi.v1arch import CommunityData
         return CommunityData(self.community, mpModel=1)
 
     def _context(self):
-        from pysnmp.hlapi import ContextData
-        return ContextData()
+        try:
+            from pysnmp.hlapi.v1arch import ContextData
+            return ContextData()
+        except ImportError:
+            # v1arch не требует ContextData — возвращаем None-маркер
+            return None
 
     def probe(self, target: str) -> bool:
         from pysnmp.hlapi.v1arch import get_cmd as getCmd, ObjectType, ObjectIdentity

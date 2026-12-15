@@ -28,7 +28,12 @@ class NetMapApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.version = self._load_version()
-        self._settings_dir = os.path.dirname(os.path.abspath(__file__))
+        # Settings in platform app dir (%APPDATA%\netmap on Windows)
+        try:
+            from netmap_utils import get_app_dir
+            self._settings_dir = get_app_dir()
+        except Exception:
+            self._settings_dir = os.path.dirname(os.path.abspath(__file__))
         self._settings_file = os.path.join(self._settings_dir, "netmap_settings.json")
         self._settings = self._load_settings()
         self._monitoring = False
@@ -269,8 +274,52 @@ class NetMapApp:
         self.tree_menu.add_command(label="🔍 Копировать MAC", command=self._copy_tree_mac)
         self.tree_menu.add_separator()
         self.tree_menu.add_command(label="🖥 Сканировать порты выбранного", command=self._scan_selected_ports)
+        self.tree_menu.add_command(label="📋 FDB-таблица (SNMP)", command=self._show_fdb_dialog)
         self.device_tree.bind("<Button-3>", self._tree_right_click)
         self._alerted_ips: set = set()  # ips with alert enabled
+
+    def _show_fdb_dialog(self):
+        """S1.1: карта портов через SNMP FDB — окно MAC → порт → VLAN."""
+        sel = self.device_tree.selection()
+        if not sel:
+            return
+        ip = self.device_tree.item(sel[0])["values"][1]
+        community = self._settings.get("snmp_community", "public")
+
+        win = tk.Toplevel(self.root)
+        win.title(f"FDB {ip}")
+        win.geometry("520x420")
+        ttk.Label(win, text=f"Опрос {ip} (community: {community}) ...").pack(pady=8)
+
+        tree = ttk.Treeview(win, columns=("vlan", "mac", "port"), show="headings")
+        for cid, name, w in (("vlan", "VLAN", 70), ("mac", "MAC", 180), ("port", "Порт", 90)):
+            tree.heading(cid, text=name)
+            tree.column(cid, width=w)
+        tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
+
+        def worker():
+            entries, error = [], None
+            try:
+                from netmap_snmp import SnmpClient
+                client = SnmpClient(community=community, timeout=2.0)
+                entries = client.get_fdb(ip)
+            except Exception as exc:
+                error = str(exc)
+            self.root.after(0, lambda: self._fill_fdb(win, tree, ip, entries, error))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _fill_fdb(self, win, tree, ip, entries, error):
+        for child in tree.get_children():
+            tree.delete(child)
+        if error:
+            win.title(f"FDB {ip} — ошибка")
+            ttk.Label(win, text=f"Ошибка SNMP: {error}", foreground="#e5534b").pack()
+            return
+        for vlan, mac, port in sorted(entries, key=lambda e: (e[0], str(e[2]))):
+            tree.insert("", tk.END, values=(vlan, mac, f"Gi{port}" if isinstance(port, int) else port))
+        win.title(f"FDB {ip} — {len(entries)} записей")
+        self._log(f"FDB {ip}: {len(entries)} записей")
 
     def _build_graph_tab(self):
         """Graph: интерактивная граф-карта сети на Canvas."""

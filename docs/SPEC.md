@@ -45,7 +45,7 @@ python/
 ├── netmap_async.py      # Асинхронное сканирование на asyncio (5–8× быстрее)
 ├── netmap_db.py         # SQLite: история сканов, diff, статистика, миграция JSON→SQLite
 ├── netmap_alerts.py     # Алерты: Telegram, Webhook, Console. Детекция: новый, пропал, порты, MAC
-├── netmap_config.py     # Конфигурация: ~/.netmap_config.json, автосоздание
+├── netmap_config.py     # Конфигурация: %APPDATA%\netmap (Win) / ~/.netmap_config.json, автосоздание
 ├── netmap_monitor.py    # Diff-движок и сериализация ScanResult ↔ JSON
 ├── netmap_gui.py        # tkinter GUI (десктоп)
 ├── netmap_web.py        # Web UI: FastAPI API + статика
@@ -452,7 +452,7 @@ config.update({"snmp_community": "public"})
 config.save()                             # сохранить на диск
 ```
 
-Файл: `~/.netmap_config.json` (или `NETMAP_CONFIG` env var). Автосоздаётся с дефолтами при первом обращении.
+Файл: Windows — `%APPDATA%\netmap\netmap_config.json`, Linux/macOS — `~/.netmap_config.json` (или `NETMAP_CONFIG` env var). Автосоздаётся с дефолтами при первом обращении.
 
 Параметры:
 - `telegram_token`, `telegram_chat_id` — Telegram Bot API

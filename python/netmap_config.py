@@ -32,11 +32,19 @@ _DEFAULTS: Dict[str, Any] = {
 
 
 def _default_path() -> str:
-    """Resolve config file path: NETMAP_CONFIG env → ~/.netmap_config.json."""
+    """Resolve config file path: NETMAP_CONFIG env → platform app dir.
+
+    Windows: %APPDATA%\\netmap\\netmap_config.json
+    Other  : ~/.netmap_config.json (legacy location kept for compatibility)
+    """
     env = os.environ.get("NETMAP_CONFIG", "")
     if env:
         return os.path.expanduser(env)
-    return os.path.expanduser("~/.netmap_config.json")
+    try:
+        from netmap_utils import get_app_dir
+        return os.path.join(get_app_dir(), "netmap_config.json")
+    except Exception:
+        return os.path.expanduser("~/.netmap_config.json")
 
 
 class NetMapConfig:
@@ -95,8 +103,13 @@ class NetMapConfig:
 
     def save(self) -> None:
         """Persist current config to JSON file. Creates directory if needed."""
-        os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
-        with open(self._path, "w", encoding="utf-8") as f:
+        try:
+            from netmap_utils import win_long_path
+            path = win_long_path(self._path)
+        except Exception:
+            path = self._path
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(self._data, f, indent=2, ensure_ascii=False, default=str)
         self._loaded = True
 

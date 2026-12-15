@@ -10,6 +10,8 @@
 | `netmap-monitor.service` | systemd user-сервис |
 | `netmap-monitor.timer` | systemd таймер (каждые 5 мин) |
 | `netmap-monitor.ps1` | PowerShell-скрипт (Windows) |
+| `install-windows.ps1` | Установщик Windows: venv + зависимости + Task Scheduler |
+| `run-gui.bat` | Быстрый запуск GUI на Windows (venv → exe → system Python) |
 
 ## Логика работы
 
@@ -111,19 +113,46 @@ systemctl --user disable netmap-monitor.timer
 sudo loginctl enable-linger $USER
 ```
 
-## Установка (Windows / Task Scheduler)
+## Установка (Windows)
 
-### 1. Требования
-
-- Python 3.10+ с установленными зависимостями (`pip install -r python/requirements.txt`)
-- Либо используйте скомпилированный `.exe` из `python/dist/`
-
-### 2. Импорт задачи через PowerShell (от администратора)
+### Быстрая установка — одним скриптом (рекомендуется)
 
 ```powershell
+cd C:\path\to\netmap
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install-windows.ps1 -RegisterTask
+```
+
+Скрипт:
+1. Найдёт Python 3.10+ (проверит версию, включая лаунчер `py -3`).
+2. Создаст venv в `%APPDATA%\netmap\venv` (вне проекта — короткие пути, нет проблем с MAX_PATH и правами).
+3. Установит зависимости; `netifaces` — best-effort (`pip install --only-binary=:all:`), при отсутствии wheels автоматически используется встроенный Win32 API / netsh / ipconfig fallback.
+4. Прогонит smoke-тест импортов ядра.
+5. Зарегистрирует задачу Task Scheduler «NetMap Monitor» (каждые 5 мин) **с динамическими путями** — ничего не захардкожено.
+
+Дополнительные флаги: `-WithGui` (PyQt6 + PyQt6-Frameless-Window + qtawesome, опционально), `-Unregister` (удалить задачу), `-IntervalMinutes 10`.
+
+Запуск GUI без консоли: двойной клик `deploy\run-gui.bat` (сам найдёт venv → exe → системный Python).
+
+Пути по умолчанию на Windows:
+| Что | Где |
+|-----|-----|
+| Конфиг | `%APPDATA%\netmap\netmap_config.json` |
+| Настройки GUI | `%APPDATA%\netmap\netmap_settings.json` |
+| venv | `%APPDATA%\netmap\venv` |
+| Сканы/логи | `<проект>\data` (или `NETMAP_DATA_DIR`) |
+
+Длинные пути (>260 символов) обрабатываются через extended-length prefix `\\?\` (`netmap_utils.win_long_path`).
+
+### Ручная установка задачи (альтернатива)
+
+```powershell
+# Пути вычисляются динамически от расположения репозитория:
+$ProjectDir = (Get-Item .).FullName    # ← запустите из корня проекта
+$MonitorPs1 = Join-Path $ProjectDir "deploy\netmap-monitor.ps1"
+
 $Action = New-ScheduledTaskAction `
     -Execute "powershell.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"C:\Users\paveladmin\projects\netmap\deploy\netmap-monitor.ps1`""
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$MonitorPs1`""
 
 $Trigger = New-ScheduledTaskTrigger `
     -Once `
@@ -151,7 +180,7 @@ Register-ScheduledTask `
     -Description "NetMap network change monitor — every 5 minutes"
 ```
 
-### 3. Проверка
+### Проверка
 
 ```powershell
 # Статус задачи
@@ -163,13 +192,15 @@ Start-ScheduledTask -TaskName "NetMap Monitor"
 # История запусков
 Get-ScheduledTaskInfo -TaskName "NetMap Monitor"
 
-# Логи
-Get-Content C:\Users\paveladmin\projects\netmap\data\monitor.log -Tail 30
+# Логи (путь относительно репозитория)
+Get-Content "$((Get-Location).Path)\data\monitor.log" -Tail 30
 ```
 
-### 4. Удаление
+### Удаление задачи
 
 ```powershell
+.\deploy\install-windows.ps1 -Unregister
+# или вручную:
 Unregister-ScheduledTask -TaskName "NetMap Monitor" -Confirm:$false
 ```
 
