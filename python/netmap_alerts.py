@@ -31,6 +31,7 @@ Usage:
 
 from __future__ import annotations
 
+import sys
 import time
 from abc import ABC, abstractmethod
 from enum import Enum
@@ -380,6 +381,13 @@ class AlertManager:
         Updates `self.last_scan_state` to `current_scan` after processing.
         """
         alerts = self._detect_changes(previous_scan, current_scan)
+
+        # Topology link changes (S1.2): only if both snapshots carry edges
+        if getattr(previous_scan, "edges", None) or getattr(current_scan, "edges", None):
+            try:
+                alerts += self.check_topology_changes(previous_scan, current_scan)
+            except Exception as exc:  # topology diff must never break device alerts
+                print(f"[AlertManager] topology check skipped: {exc}", file=sys.stderr)
 
         sent_count = 0
         for alert in alerts:

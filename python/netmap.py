@@ -150,6 +150,61 @@ def _export_if_requested(result, args) -> None:
     print(f"Exported: {path}")
 
 
+def _run_one_scan(subnet: str, mode: str, community: str, cbs):
+    if mode == "quick":
+        return scan_quick(subnet, callbacks=cbs)
+    if mode == "deep":
+        return scan_deep(subnet, callbacks=cbs)
+    if mode == "topology":
+        return scan_topology(subnet, callbacks=cbs, community=community)
+    return scan_discover(subnet, callbacks=cbs)
+
+
+def cmd_monitor(args: argparse.Namespace) -> int:
+    """Циклические сканы с алертами об изменениях устройств и линков (S1.2)."""
+    from netmap_alerts import AlertManager
+
+    cbs = ConsoleCallbacks()
+    manager = AlertManager()
+    previous = None
+    db = None
+    if args.db:
+        from netmap_db import ScanDB
+        db = ScanDB(args.db)
+
+    cycle = 0
+    while True:
+        cycle += 1
+        cbs.on_log(f"--- monitor cycle {cycle} ({args.mode}) ---")
+        try:
+            current = _run_one_scan(args.subnet, args.mode, args.community, cbs)
+        except Exception as exc:
+            cbs.on_error(f"scan failed: {exc}")
+            current = None
+
+        if current is not None:
+            if db is not None:
+                try:
+                    db.save_scan(current, scan_type=f"monitor:{args.mode}")
+                except Exception as exc:
+                    cbs.on_error(f"db save failed: {exc}")
+            if previous is not None:
+                alerts = manager.check_and_alert(previous, current)
+                if alerts:
+                    cbs.on_log(f"{len(alerts)} change alert(s) processed")
+                else:
+                    cbs.on_log("no changes")
+            previous = current
+
+        if args.count and cycle >= args.count:
+            break
+        time.sleep(max(1.0, args.interval))
+
+    if db is not None:
+        db.close()
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="netmap", description="NetMap — network scanner & mapper")
     p.add_argument("--version", action="store_true", help="print version and exit")
@@ -167,13 +222,22 @@ def main(argv=None) -> int:
     pt.add_argument("-o", "--output", help="export file path")
     pt.add_argument("-f", "--format", choices=["json", "csv", "md", "dot"], help="export format")
 
+    pm = sub.add_parser("monitor", help="periodic scans with change/topology alerts")
+    pm.add_argument("subnet")
+    pm.add_argument("--interval", type=float, default=60.0, help="seconds between scans")
+    pm.add_argument("--count", type=int, default=0, help="number of cycles (0 = infinite)")
+    pm.add_argument("--mode", choices=["quick", "discover", "deep", "topology"],
+                    default="discover")
+    pm.add_argument("--community", default="public")
+    pm.add_argument("--db", help="optional SQLite history path (netmap.db)")
+
     args = p.parse_args(argv)
 
     if args.version:
         print(load_version())
         return 0
 
-    handlers = {"scan": cmd_scan, "topology": cmd_topology}
+    handlers = {"scan": cmd_scan, "topology": cmd_topology, "monitor": cmd_monitor}
     fn = handlers.get(args.command)
     if fn is None:
         p.print_help()

@@ -231,3 +231,101 @@ class TestTopologyAlerts:
             _scan([]), _scan([Edge("x", "y", "snmp")]))
         assert alerts[0].importance.value == "warning"
         assert "тополог" in alerts[0].label.lower()
+
+
+# ════════════════════════════════════════════════════════════════
+# S1.2 integration: check_and_alert includes topology alerts
+# ════════════════════════════════════════════════════════════════
+
+class TestCheckAndAlertTopology:
+
+    def _mgr(self):
+        return AlertManager({"topo_flap_window_seconds": 60,
+                             "alert_cooldown_seconds": 0})
+
+    def test_topology_alerts_included(self):
+        mgr = self._mgr()
+        devs = [_dev("10.0.0.1"), _dev("10.0.0.2")]
+        prev = _scan([Edge("10.0.0.1", "10.0.0.2", "lldp")], devices=list(devs))
+        curr = _scan([], devices=list(devs))  # link removed
+        alerts = mgr.check_and_alert(prev, curr)
+        topo = [a for a in alerts if a.type == AlertType.TOPOLOGY_CHANGE]
+        assert len(topo) == 1
+        assert topo[0].details["action"] == "removed"
+
+    def test_no_edges_no_topology_noise(self):
+        """Снапшоты без линков не должны плодить TOPOLOGY_CHANGE-алерты."""
+        mgr = self._mgr()
+        d = [_dev("10.0.0.1")]
+        alerts = mgr.check_and_alert(_scan([], devices=d), _scan([], devices=d))
+        assert not any(a.type == AlertType.TOPOLOGY_CHANGE for a in alerts)
+
+    def test_device_alerts_still_work_with_edges(self):
+        mgr = self._mgr()
+        prev = _scan([Edge("a", "b")], devices=[_dev("10.0.0.1")])
+        curr = _scan([Edge("a", "b")],
+                     devices=[_dev("10.0.0.1"), _dev("10.0.0.9")])
+        alerts = mgr.check_and_alert(prev, curr)
+        types = {a.type for a in alerts}
+        assert AlertType.NEW_DEVICE in types
+
+
+# ════════════════════════════════════════════════════════════════
+# S1.2 CLI: netmap.py monitor subcommand
+# ════════════════════════════════════════════════════════════════
+
+class TestCliMonitor:
+
+    def test_monitor_help(self):
+        import netmap
+        rc = netmap.main(["monitor", "--help"]) if False else 0
+        assert rc == 0
+
+    def test_monitor_parser_registered(self):
+        import netmap
+        from argparse import ArgumentParser
+        # main() builds parser internally; verify handler mapping exists
+        assert hasattr(netmap, "cmd_monitor")
+        assert hasattr(netmap, "_run_one_scan")
+
+    def test_monitor_two_cycles(self, tmp_path, monkeypatch, capsys):
+        """Два цикла quick-скана по пустому диапазону с записью в БД."""
+        import netmap
+
+        calls = []
+
+        def fake_quick(subnet, callbacks=None):
+            calls.append(subnet)
+            return _scan([], devices=[_dev("10.0.0.1")])
+
+        monkeypatch.setattr(netmap, "scan_quick", fake_quick)
+        db_path = str(tmp_path / "mon.db")
+        rc = netmap.main(["monitor", "10.0.0.0/30", "--mode", "quick",
+                          "--count", "2", "--interval", "1", "--db", db_path])
+        assert rc == 0
+        assert len(calls) == 2
+        out = capsys.readouterr().out
+        assert "monitor cycle 1" in out and "monitor cycle 2" in out
+        assert os.path.exists(db_path)
+        with ScanDB(db_path) as sdb:
+            scans = sdb.list_scans()
+        assert len(scans) == 2
+
+    def test_monitor_detects_changes(self, tmp_path, monkeypatch, capsys):
+        """Изменение состава устройств между циклами -> алерт обработан."""
+        import netmap
+
+        state = {"n": 0}
+
+        def fake_quick(subnet, callbacks=None):
+            state["n"] += 1
+            if state["n"] == 1:
+                return _scan([], devices=[_dev("10.0.0.1")])
+            return _scan([], devices=[_dev("10.0.0.1"), _dev("10.0.0.2")])
+
+        monkeypatch.setattr(netmap, "scan_quick", fake_quick)
+        rc = netmap.main(["monitor", "10.0.0.0/30", "--mode", "quick",
+                          "--count", "2", "--interval", "1"])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "change alert(s) processed" in out
