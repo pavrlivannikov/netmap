@@ -32,6 +32,33 @@ def monitor_diff(previous: ScanResult, current: ScanResult) -> dict:
     }
 
 
+def _edge_keys(result: ScanResult) -> set:
+    """Множество канонических ключей линков (type, a|b отсортировано)."""
+    keys = set()
+    for e in result.edges:
+        a, b = sorted([e.source, e.target])
+        keys.add((e.edge_type, a, b))
+    return keys
+
+
+def topology_diff(previous: ScanResult, current: ScanResult) -> dict:
+    """Сравнение снапшотов топологии: новые/пропавшие линки (S1.2).
+
+    Возвращает dict с ключами: added, removed, unchanged_count, has_changes.
+    Линки считаются неориентированными: (A->B) == (B->A).
+    """
+    prev_edges = _edge_keys(previous)
+    curr_edges = _edge_keys(current)
+    added = sorted(curr_edges - prev_edges)
+    removed = sorted(prev_edges - curr_edges)
+    return {
+        "added": [{"type": t, "source": s, "target": d} for t, s, d in added],
+        "removed": [{"type": t, "source": s, "target": d} for t, s, d in removed],
+        "unchanged_count": len(prev_edges & curr_edges),
+        "has_changes": bool(added or removed),
+    }
+
+
 def save_result(result: ScanResult, path: str):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(asdict(result), f, indent=2, ensure_ascii=False)

@@ -58,6 +58,24 @@ _scan_state = {
     "last_scan_subnet": "",
 }
 
+# ── FDB cache DB (S1.1) — ленивая инициализация SQLite-кэша ──────
+_fdb_db = None
+
+
+def _get_fdb_db():
+    """Возвращает ScanDB для кэша FDB (netmap.db рядом с конфигом)."""
+    global _fdb_db
+    if _fdb_db is None:
+        try:
+            from netmap_db import ScanDB
+            db_path = os.path.join(
+                os.environ.get("NETMAP_HOME", os.path.expanduser("~")), "netmap.db"
+            )
+            _fdb_db = ScanDB(db_path)
+        except Exception:
+            _fdb_db = None
+    return _fdb_db
+
 
 # ── Helpers ──────────────────────────────────────────────────────
 
@@ -310,11 +328,32 @@ async def api_networks():
 async def api_fdb(
     device_ip: str = Query(""),
     community: str = Query("public"),
+    use_cache: bool = Query(True),
+    ttl: float = Query(300.0),
 ):
-    """MAC-таблица (FDB) с конкретного устройства по SNMP."""
+    """MAC-таблица (FDB) с конкретного устройства по SNMP (кэш SQLite, TTL)."""
     if not device_ip:
         return {"device_ip": "", "entries": [], "error": "device_ip required"}
 
+    # 1. Пробуем кэш
+    db = _get_fdb_db() if use_cache else None
+    if db is not None:
+        try:
+            cached = db.get_fdb(device_ip, ttl=ttl)
+        except Exception:
+            cached = None
+        if cached is not None:
+            return {
+                "device_ip": device_ip,
+                "entries": [
+                    {"vlan": vlan, "mac": mac, "port": port}
+                    for vlan, mac, port in cached
+                ],
+                "total": len(cached),
+                "cached": True,
+            }
+
+    # 2. Live-SNMP + сохранение в кэш
     try:
         loop = asyncio.get_running_loop()
 
@@ -330,6 +369,12 @@ async def api_fdb(
         if error:
             return {"device_ip": device_ip, "entries": [], "error": error}
 
+        if db is not None and entries:
+            try:
+                db.save_fdb(device_ip, entries)
+            except Exception:
+                pass
+
         return {
             "device_ip": device_ip,
             "entries": [
@@ -337,6 +382,7 @@ async def api_fdb(
                 for vlan, mac, port in entries
             ],
             "total": len(entries),
+            "cached": False,
         }
     except Exception as e:
         return {"device_ip": device_ip, "entries": [], "error": str(e)}

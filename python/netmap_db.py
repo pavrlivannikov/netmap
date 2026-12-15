@@ -86,6 +86,15 @@ class ScanDB:
                 latency_ms  REAL
             );
 
+            CREATE TABLE IF NOT EXISTS fdb_entries (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_ip   TEXT    NOT NULL,
+                vlan        INTEGER NOT NULL,
+                mac         TEXT    NOT NULL,
+                port        INTEGER NOT NULL,
+                updated_at  REAL    NOT NULL
+            );
+
             -- Lookup indexes
             CREATE INDEX IF NOT EXISTS idx_devices_ip      ON devices(ip);
             CREATE INDEX IF NOT EXISTS idx_devices_mac     ON devices(mac);
@@ -93,8 +102,61 @@ class ScanDB:
             CREATE INDEX IF NOT EXISTS idx_ports_device_id ON ports(device_id);
             CREATE INDEX IF NOT EXISTS idx_edges_scan_id   ON edges(scan_id);
             CREATE INDEX IF NOT EXISTS idx_scans_time      ON scans(scan_time);
+            CREATE INDEX IF NOT EXISTS idx_fdb_device      ON fdb_entries(device_ip);
         """)
         self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # FDB cache (S1.1) — MAC -> port map with TTL
+    # ------------------------------------------------------------------
+
+    def save_fdb(self, device_ip: str, entries) -> int:
+        """Кэш SNMP FDB-таблицы устройства (заменяет старые записи).
+
+        entries: итерируемые кортежи/списки (vlan, mac, port).
+        Возвращает количество сохранённых записей.
+        """
+        import time as _time
+        now = _time.time()
+        self.conn.execute("DELETE FROM fdb_entries WHERE device_ip = ?", (device_ip,))
+        count = 0
+        for vlan, mac, port in entries:
+            try:
+                self.conn.execute(
+                    "INSERT INTO fdb_entries (device_ip, vlan, mac, port, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (device_ip, int(vlan), str(mac).lower(), int(port), now),
+                )
+                count += 1
+            except (ValueError, TypeError, sqlite3.Error):
+                continue
+        self.conn.commit()
+        return count
+
+    def get_fdb(self, device_ip: str, ttl: float = 300.0) -> Optional[list]:
+        """Закэшированные FDB-записи (vlan, mac, port); None если кэш пуст/устарел."""
+        import time as _time
+        row = self.conn.execute(
+            "SELECT MAX(updated_at) AS t, COUNT(*) AS c FROM fdb_entries WHERE device_ip = ?",
+            (device_ip,),
+        ).fetchone()
+        if not row or not row["c"] or (_time.time() - (row["t"] or 0)) > ttl:
+            return None
+        rows = self.conn.execute(
+            "SELECT vlan, mac, port FROM fdb_entries WHERE device_ip = ? "
+            "ORDER BY vlan, port, mac",
+            (device_ip,),
+        ).fetchall()
+        return [(r["vlan"], r["mac"], r["port"]) for r in rows]
+
+    def purge_fdb(self, ttl: float = 3600.0) -> int:
+        """Удалить устаревшие записи FDB-кэша. Возвращает число удалённых."""
+        import time as _time
+        cur = self.conn.execute(
+            "DELETE FROM fdb_entries WHERE updated_at < ?", (_time.time() - ttl,)
+        )
+        self.conn.commit()
+        return cur.rowcount
 
     # ------------------------------------------------------------------
     # Save

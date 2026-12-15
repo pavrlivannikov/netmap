@@ -55,6 +55,7 @@ class AlertType(Enum):
     DEVICE_GONE = "device_gone"
     PORT_CHANGE = "port_change"
     MAC_CHANGE  = "mac_change"
+    TOPOLOGY_CHANGE = "topology_change"
 
 
 class AlertImportance(Enum):
@@ -72,6 +73,7 @@ _ALERT_META = {
     AlertType.DEVICE_GONE: {"emoji": "🔴", "label": "Устройство пропало",   "importance": AlertImportance.WARNING},
     AlertType.PORT_CHANGE: {"emoji": "🟡", "label": "Изменение портов",     "importance": AlertImportance.WARNING},
     AlertType.MAC_CHANGE:  {"emoji": "🚨", "label": "Смена MAC-адреса",     "importance": AlertImportance.CRITICAL},
+    AlertType.TOPOLOGY_CHANGE: {"emoji": "🕸️", "label": "Изменение топологии", "importance": AlertImportance.WARNING},
 }
 
 _IMPORTANCE_WEIGHT = {
@@ -341,6 +343,10 @@ class AlertManager:
         # Cooldown tracker:  key = "type:ip"  →  last alert timestamp
         self._last_alert: Dict[str, float] = {}
 
+        # Topology flapping filter (S1.2): pair_key -> [timestamps]
+        self.topo_flap_window: float = float(config.get("topo_flap_window_seconds", 60))
+        self._flap_history: Dict[str, list] = {}
+
         # Auto-register channels from config
         token = config.get("telegram_token")
         chat_id = config.get("telegram_chat_id")
@@ -454,6 +460,53 @@ class AlertManager:
                 ))
 
         return alerts
+
+    # ── Topology change detection (S1.2) ─────────
+
+    def check_topology_changes(self, previous: ScanResult,
+                               current: ScanResult) -> List[Alert]:
+        """Сравнить снапшоты топологии и сгенерировать TOPOLOGY_CHANGE-алерты.
+
+        Flapping-фильтр: повторная смена состояния одного и того же линка
+        внутри окна topo_flap_window подавляется (переход засчитывается,
+        алерт не генерируется).
+        """
+        try:
+            from .netmap_monitor import topology_diff
+        except ImportError:
+            from netmap_monitor import topology_diff
+
+        diff = topology_diff(previous, current)
+        if not diff["has_changes"]:
+            return []
+
+        alerts: List[Alert] = []
+        for direction, links in (("added", diff["added"]),
+                                 ("removed", diff["removed"])):
+            for link in links:
+                pair_key = f"{link['source']}|{link['target']}"
+                if self._is_flapping(pair_key):
+                    continue
+                alerts.append(Alert(
+                    AlertType.TOPOLOGY_CHANGE, link["source"],
+                    {
+                        "action": direction,
+                        "edge_type": link["type"],
+                        "source": link["source"],
+                        "target": link["target"],
+                    },
+                ))
+        return alerts
+
+    def _is_flapping(self, pair_key: str) -> bool:
+        """True, если линк уже менял состояние в пределах окна flapping."""
+        now = time.time()
+        history = self._flap_history.setdefault(pair_key, [])
+        cutoff = now - self.topo_flap_window
+        history[:] = [t for t in history if t > cutoff]
+        is_flap = len(history) >= 1  # уже был переход в этом окне
+        history.append(now)
+        return is_flap
 
     # ── Helpers ──────────────────────────────────
 
